@@ -66,6 +66,10 @@ BAWAAN = {
     "tulis_route_existing": (True, "KEBIJAKAN", "Ya = folder 'Informasi Route Existing' (kabel inventaris yang dilalui, NAME "
                              "dan DESCR2) dibuat di KMZ dan layer QGIS. Tidak = bagian ini dilewati seluruhnya (lebih "
                              "cepat). Saat Run, Tembuku bertanya bila belum ada pilihan yang diingat"),
+    "toleransi_48f_m": (200.0, "KEBIJAKAN", "Aturan 2 (30-11-2026): FDT sampai batas_48f_km memakai jalur 48F (T9-T12) "
+                        "bila kabel barunya paling banyak sekian meter lebih panjang daripada pilihan terdekat di jalur "
+                        "96F (T1-T8), supaya T1-T8 tersisa untuk FDT yang jauh; lebih dari itu dipakai pilihan terdekat. "
+                        "0 = tidak mendahulukan 48F"),
     "closure_utama_m": (100.0, "KEBIJAKAN", "Arahan revisi 23-11-2026: menyambung boleh di slack, tetapi closure existing "
                         "diutamakan. Closure di kabel yang sama menggantikan slack bila kabel barunya paling banyak sekian "
                         "meter lebih panjang (atau lebih pendek). Diuji 14 wilayah: 600 m menukar slack tepat di FDT dengan "
@@ -272,6 +276,7 @@ LABEL_ID = {
     "tulis_hanger": "Tulis titik hanger/slack baru", "tulis_otb_eksisting": "Tulis titik OTB Existing",
     "kabel_dari_sisa_tube": "Ukuran kabel baru dari sisa tube", "batas_tube_kabel_48": "Sisa tube maksimum untuk kabel 48",
     "closure_utama_m": "Closure existing diutamakan sebagai titik sambung (m)",
+    "toleransi_48f_m": "FDT dekat (<= 4 km) mendahulukan jalur 48F T9-T12 bila selisih kabel paling banyak (m)",
     "tulis_route_existing": "Buat folder Informasi Route Existing",
     "gabung_proyek": "Satu berkas hasil per proyek",
     "arah_utara_selatan": "Feeder searah utara/selatan dengan FDT", "toleransi_utara_selatan_m": "Toleransi utara/selatan (m)",
@@ -307,6 +312,9 @@ PENJELASAN_EN = {
                              "folder and QGIS the 'Existing routes used' layer (inventory cables the route rides on). "
                              "Off: this part is skipped entirely, which is faster. When you press Run, Tembuku asks "
                              "unless a choice was remembered; 'Restore default values' makes it ask again."),
+    "toleransi_48f_m": ("Near FDTs prefer the 48F path, T9-T12 (m)", "Rule 2: an FDT within 4 km of the POP uses the "
+                        "48F path (T9-T12) when its new cable is at most this many metres longer than the nearest option "
+                        "on the 96F path (T1-T8), so T1-T8 stay free for far FDTs. 0 = off."),
     "closure_utama_m": ("Prefer an existing closure as the tap (m)", "Reviewer revision of 23 Nov 2026: tapping at a "
                         "slack is allowed, but an existing closure comes first. A closure on the same cable is used when "
                         "its new cable is at most this many metres longer than the best tap."),

@@ -88,6 +88,16 @@ def _seperti_fdt(nama):
     return bool(RX_FDT.match(nama or "") or RX_FDT_LONGGAR.match((nama or "").strip()))
 
 
+RX_FOLDER_FDT_EKS = re.compile(r"^\s*(?:(?:eksisting|existing|exist|eks|ext)\s*[_-]?\s*fdt|fdt\s*[_-]?\s*"
+                               r"(?:eksisting|existing|exist|eks|ext))\s*$", re.I)
+
+
+def _folder_fdt_eksisting(path):
+    """Folder FDT existing: 'Eksisting FDT' (template) dan variannya ('Existing FDT', 'FDT EXISTING', 'Ext FDT').
+    FDT di folder ini ditulis di 'FDT/Eksisting FDT' dengan ikon kuning (1.6.9)."""
+    return any(RX_FOLDER_FDT_EKS.match(str(f or "")) for f in (path or ()))
+
+
 TANDA_TEMBUKU = "Dibuat oleh Tembuku"
 
 
@@ -417,7 +427,7 @@ def baca_compile(path, temuan=None):
                 (t0.get("struktur") and _tanda_fdt(pm))):
             rec = _fdt_rec(pm, cs[0], temuan, base)
             rec.update({"traksi": induk, "feeder": fdr, "pop_folder": popf, "colo_saudara": sub,
-                        "status": "Eksisting" if "Eksisting FDT" in p else "New", "attrs": dict(pm["attrs"])})
+                        "status": "Eksisting" if _folder_fdt_eksisting(p) else "New", "attrs": dict(pm["attrs"])})
             t["fdt"].append(rec)
             fdts.append(rec)
         elif g0 == "LineString":
@@ -555,7 +565,7 @@ def baca_target(path, temuan=None):
                 clus, area = m.group(1), m.group(2).strip()
         rec.update({"_lat": atribut.nilai(pm["attrs"], "lat"), "_lon": atribut.nilai(pm["attrs"], "lon"),
                     "cluster": clus, "area": area, "tanggal": tgl, "berkas": base,
-                    "status": "Eksisting" if "Eksisting FDT" in p else "New", "attrs": dict(pm["attrs"])})
+                    "status": "Eksisting" if _folder_fdt_eksisting(p) else "New", "attrs": dict(pm["attrs"])})
         lama = out.get(rec["kode"].upper())
         if lama is None:
             out[rec["kode"].upper()] = rec

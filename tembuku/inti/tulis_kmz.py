@@ -26,7 +26,7 @@ def escape(s):
 # 12C ff55ff, 24C ffaa00, 48C aa5500, 96C ffff00 (RGB); 144C memakai nilai KML 'ffff0000' seperti di template dan
 # compile; 288C tidak punya warna eksplisit di template (tampil putih bawaan) - tidak dibuat warna baru.
 WARNA_CORE = {12: "ffff55ff", 24: "ff00aaff", 48: "ff0055aa", 96: "ff00ffff", 144: "ffff0000", 288: "ffffffff"}
-LEBAR_KABEL = 3
+LEBAR_KABEL = 4         # 1.6.7: lebar garis kabel baru seperti compile desainer (BITUNG POP 2 V1: 21 dari 25 garis = 4)
 # Susunan folder Feeder persis template (nama & urutan); dipakai penulis dan pemeriksa hasil.
 TEMPLATE_FEEDER = (
     "Cable", "Cable/New Cable Aerial/Udara") + tuple("Cable/New Cable Aerial/Udara/New Cable %dC" % c for c in CORE) + (
@@ -97,10 +97,12 @@ WARNA_IKON = {"slack": "ff00ffff", "closure": "ff00aaff", "otb": "ffff8800", "fd
               "pop": "ff0000ff", "tap": "ffff00ff", "tiang": "ff00ff55"}
 # Ikon standar Google Earth menurut template APD (Resume Template APD Feeder 29-12-2025): New Hanger 'forbidden' skala
 # 0,8 (juga dipakai 321 dari 321 titik hanger di 4 compile) dan OLT 'homegardenbusiness' skala 1,2.
+# 1.6.7 (arahan 30-11-2026, compile BITUNG POP 2 V1): simbol mengikuti KMZ desainer. Slack/hanger = ikon Google
+# 'forbidden' skala 0,8 (semua 52 titik slack di compile itu), OLT/POP = ikon Google 'ranger_station' skala bawaan (17 titik).
 IKON_APD = {"hanger": ("http://maps.google.com/mapfiles/kml/shapes/forbidden.png", 0.8),
-            "olt": ("http://maps.google.com/mapfiles/kml/shapes/homegardenbusiness.png", 1.2)}
+            "olt": ("http://maps.google.com/mapfiles/kml/shapes/ranger_station.png", 1.0)}
 WARNA_EKSISTING = "ff00ffff"            # objek eksisting di compile diberi warna ikon ini (closure, FDT)
-WARNA_LABEL_EXT = "ff0000ff"            # label 'Ext Closure' merah (KML aabbggrr), seperti data desainer
+WARNA_LABEL_EXT = None                  # label 'Ext Closure' warna bawaan (putih), seperti compile BITUNG POP 2 V1
 
 
 def _c(ll):
@@ -122,10 +124,10 @@ class _W(object):
         """Style ikon: semua simbol dari set ikon tim (ICON_FTTH) bila tersedia - slack/hanger 'Spare Cable', OLT 'OLT',
         closure/FDT/OTB/tiang sesuai kapasitas; ikon template Google ('forbidden', OLT) hanya bila set tim tidak ada.
         eks=True: varian objek eksisting (warna ikon seperti di compile)."""
-        if jenis in ("slack", "hanger"):    # arahan pengguna 19-11-2026: ikon hanya dari set tim -> 'Spare Cable'
-            return self.lokal.get("slack", "apd_hanger")
-        if jenis == "pop":                  # OLT: ikon tim 'OLT', selain itu ikon template
-            return self.lokal.get("pop", "apd_olt")
+        if jenis in ("slack", "hanger"):    # 1.6.7: seperti compile desainer -> ikon 'forbidden' (bukan 'Spare Cable')
+            return "apd_hanger"
+        if jenis == "pop":                  # 1.6.7: seperti compile desainer -> ikon 'ranger_station' (bukan 'OLT.png')
+            return "apd_olt"
         st = None
         if jenis == "closure" and core:      # 12-48 'Closure 48', 96 'Closure 96', 144 'CL_144' (bila ada), 288 'CL_288'
             j = "closure_288" if core >= 288 else ("closure_144" if core >= 144 and "closure_144" in self.lokal else
@@ -137,6 +139,8 @@ class _W(object):
             st = self.lokal.get(jenis, "ikon_" + jenis)
         if eks == "ext" and st.startswith("lokal_"):
             return st + "_ext"              # Ext Closure: label merah, ikon kuning, skala 0,8 (data desainer)
+        if eks and st in ("ikon_closure", "ikon_fdt"):
+            return st + "_eks"              # 1.6.9: closure/FDT existing selalu KUNING, juga tanpa ikon tim (bukan oranye)
         return st + "_eks" if eks and st.startswith("lokal_") else st
 
     def a(self, s):
@@ -186,6 +190,12 @@ def _styles(w, lokal=None):
     for k, href in IKON.items():
         w.a('<Style id="ikon_%s"><IconStyle><color>%s</color><scale>%s</scale><Icon><href>%s</href></Icon>'
             '</IconStyle><LabelStyle><scale>0.8</scale></LabelStyle></Style>' % (k, WARNA_IKON[k], SKALA[k], href))
+        if k in ("closure", "fdt"):                   # 1.6.9: varian existing berwarna kuning
+            w.a('<Style id="ikon_%s_eks"><IconStyle><color>%s</color><scale>%s</scale><Icon><href>%s</href></Icon>'
+                '</IconStyle><LabelStyle><scale>0.8</scale></LabelStyle></Style>' % (k, WARNA_EKSISTING, SKALA[k], href))
+    # 1.6.13: OTB Existing tanpa ikon dan label di peta (titik dan foldernya tetap ada di KMZ)
+    w.a('<Style id="otb_sembunyi"><IconStyle><scale>0</scale></IconStyle><LabelStyle><scale>0</scale></LabelStyle>'
+        '</Style>')
     for c, col in WARNA_CORE.items():                 # garis Colo Pole: warna kapasitas kabelnya, lebar 3 (template APD)
         w.a('<Style id="kolo%d"><LineStyle><color>%s</color><width>%d</width></LineStyle></Style>'
             % (c, col, LEBAR_KABEL))
@@ -198,10 +208,10 @@ def _styles(w, lokal=None):
             '<LabelStyle><scale>0.8</scale></LabelStyle></Style>' % (k, skala, netral))
         w.a('<Style id="lokal_%s_eks"><IconStyle><color>%s</color><scale>%s</scale><Icon><href>files/%s</href></Icon>'
             '</IconStyle><LabelStyle><scale>0.8</scale></LabelStyle></Style>' % (k, WARNA_EKSISTING, skala, netral))
-        # 'Ext Closure' seperti placemark desainer (revisi 23-11-2026): label merah, ikon kuning, keduanya skala 0,8
+        # 'Ext Closure' seperti placemark desainer: ikon kuning skala 0,8; label warna bawaan (compile BITUNG POP 2 V1)
         w.a('<Style id="lokal_%s_ext"><IconStyle><color>%s</color><scale>0.8</scale><Icon><href>files/%s</href></Icon>'
-            '</IconStyle><LabelStyle><color>%s</color><scale>0.8</scale></LabelStyle></Style>'
-            % (k, WARNA_EKSISTING, netral, WARNA_LABEL_EXT))
+            '</IconStyle><LabelStyle>%s<scale>0.8</scale></LabelStyle></Style>'
+            % (k, WARNA_EKSISTING, netral, "<color>%s</color>" % WARNA_LABEL_EXT if WARNA_LABEL_EXT else ""))
         w.lokal[k] = "lokal_" + k
 
 
@@ -884,13 +894,16 @@ def _isi_traksi(w, h, prm, ke_ll, sekunder=False, lewat=None, tanpa_kabel=False)
     w.folder("Closure", closure)
 
     def otb():
+        # 1.6.12 (arahan 'IKON TEMBUKU UPDATE' + keputusan pengguna 01-12-2026): New OTB 144 feeder baru TETAP ditulis
+        # dengan ikon dan label OTB (perangkat baru, masuk material, seperti compile BITUNG POP 2 V1).
         def no():
             for c in CORE:
                 w.folder("New OTB %d" % c, lambda c=c: (w.titik("OTB %d" % c, pop["ll"], w.ik("otb"), "OTB di POP")
                                                         if baru and pop and c == 144 else None))
         w.folder("New OTB", no)
-        # hasil desainer tidak menulis OTB Existing saat menumpang feeder yang ada: bawaan tidak ditulis
-        w.folder("Eksisting OTB", lambda: (w.titik("OTB Existing", pop["ll"], w.ik("otb"))
+        # 1.6.13 (keputusan pengguna 01-12-2026): titik OTB Existing tetap ditulis di folder Eksisting OTB, tetapi ikon
+        # dan labelnya tidak ditampilkan (gaya skala 0)
+        w.folder("Eksisting OTB", lambda: (w.titik("OTB Existing", pop["ll"], "otb_sembunyi")
                                            if sel and pop and not baru and prm.get("tulis_otb_eksisting", True) else None))
     w.folder("OTB", otb)
 
@@ -1093,15 +1106,28 @@ def tulis(hasil, path, prm, judul=None, ikon_lokal=None, analisis=False):
 def _rapikan(teks, awalan=""):
     """Buang definisi style Tembuku (id berawalan 'awalan') yang tidak dirujuk placemark mana pun, seperti hasil
     desainer yang hanya memuat style yang dipakai."""
-    dipakai = set(re.findall(r"<styleUrl>#([^<]+)</styleUrl>", teks))
-    return re.sub(r'<Style id="(%s[^"]*)">.*?</Style>' % re.escape(awalan),
+    dipakai = set(re.findall(r"<(?:\w+:)?styleUrl>#([^<]+)</(?:\w+:)?styleUrl>", teks))
+    return re.sub(r'<(?:\w+:)?Style id="(%s[^"]*)">.*?</(?:\w+:)?Style>' % re.escape(awalan),
                   lambda m: m.group(0) if m.group(1) in dipakai else "", teks, flags=re.S)
+
+
+def _awalan_ns(kml):
+    """Awalan namespace KML di berkas masukan ('kml:' bila ditulis <kml:Document>, mis. hasil alat konversi), atau ''."""
+    m = re.search(r"<(\w+):Document[\s>]", kml[:20000])
+    return (m.group(1) + ":") if m else ""
+
+
+def _beri_awalan(teks, awalan):
+    """Tag KML Tembuku diberi awalan namespace yang sama dengan berkas masukan (agar tetap KML yang sah)."""
+    if not awalan:
+        return teks
+    return re.sub(r"<(/?)([A-Za-z][\w]*)(?=[\s>/])", lambda m: "<%s%s%s" % (m.group(1), awalan, m.group(2)), teks)
 
 
 def _ikon_dipakai(teks, w, lokal=None):
     """Hanya ikon yang benar-benar dirujuk di KML yang ditanam (seperti hasil desainer). lokal: ikon pengguna
     {nama berkas: bytes}, dipakai juga untuk ikon yang dirujuk KMZ masukan tetapi tidak ikut di dalamnya."""
-    dipakai = {x.replace("&amp;", "&") for x in re.findall(r"<href>\s*(files/[^<]+?)\s*</href>", teks)}
+    dipakai = {x.replace("&amp;", "&") for x in re.findall(r"<(?:\w+:)?href>\s*(files/[^<]+?)\s*</(?:\w+:)?href>", teks)}
     out = {}
     for nama, isi in ikon.semua().items():
         if nama in dipakai:
@@ -1129,11 +1155,12 @@ def _zip(path, teks, w, lain=None, lokal=None):
 
 def _cari_folder(kml, nama, mulai=0):
     """Posisi (awal, akhir) elemen <Folder> pertama bernama 'nama' (teks KML apa adanya), atau None."""
-    for m in re.finditer(r"<Folder(?:\s[^>]*)?>\s*<name>\s*%s\s*</name>" % re.escape(nama), kml[mulai:]):
+    for m in re.finditer(r"<(?:\w+:)?Folder(?:\s[^>]*)?>\s*<(?:\w+:)?name>\s*%s\s*</(?:\w+:)?name>" % re.escape(nama),
+                         kml[mulai:]):
         a = mulai + m.start()
         tingkat = 0
-        for t in re.finditer(r"<Folder(?:\s[^>]*)?>|</Folder>", kml[a:]):
-            tingkat += 1 if t.group(0) != "</Folder>" else -1
+        for t in re.finditer(r"<(?:\w+:)?Folder(?:\s[^>]*)?>|</(?:\w+:)?Folder>", kml[a:]):
+            tingkat += -1 if t.group(0).startswith("</") else 1
             if tingkat == 0:
                 return a, a + t.end()
         return None
@@ -1141,7 +1168,9 @@ def _cari_folder(kml, nama, mulai=0):
 
 
 def bisa_isi_distribusi(path):
-    """True bila KMZ ini KMZ APD Distribusi dengan folder Feeder (template) di samping folder Distribution."""
+    """True bila KMZ ini KMZ APD Distribusi (ada folder Distribution). Folder Feeder (template) di sampingnya diisi;
+    bila tidak ada, folder Feeder ditambahkan tepat sebelum folder Distribution (1.6.8, Bitung TENGAH LINGKUNGAN 001:
+    sebelumnya file HASIL hanya berisi desain feeder dan 485 objek distribusi tidak ikut)."""
     try:
         with zipfile.ZipFile(path) as zf:
             nm = next((n for n in zf.namelist() if n.lower().endswith(".kml")), None)
@@ -1150,7 +1179,7 @@ def bisa_isi_distribusi(path):
             kml = zf.read(nm).decode("utf-8", "replace")
     except (OSError, zipfile.BadZipFile, KeyError):
         return False
-    return _cari_folder(kml, "Feeder") is not None and _cari_folder(kml, "Distribution") is not None
+    return _cari_folder(kml, "Distribution") is not None
 
 
 def nama_hasil_distribusi(path_masukan):
@@ -1159,7 +1188,8 @@ def nama_hasil_distribusi(path_masukan):
     try:
         with zipfile.ZipFile(path_masukan) as zf:
             nm = next(n for n in zf.namelist() if n.lower().endswith(".kml"))
-            m = re.search(r"<Document[^>]*>\s*<name>([^<]+)</name>", zf.read(nm)[:4096].decode("utf-8", "replace"))
+            m = re.search(r"<(?:\w+:)?Document[^>]*>\s*<(?:\w+:)?name>([^<]+)</(?:\w+:)?name>",
+                          zf.read(nm)[:4096].decode("utf-8", "replace"))
             if m and m.group(1).strip():
                 nama = m.group(1).strip().replace("&amp;", "&")
     except (OSError, zipfile.BadZipFile, StopIteration):
@@ -1167,6 +1197,19 @@ def nama_hasil_distribusi(path_masukan):
     nama = re.sub(r"\.km[lz]$", "", nama, flags=re.I)
     nama = re.sub(r"\s*\(\d+\)$", "", nama)
     return re.sub(r'[\\/:*?"<>|]', "_", nama) + " - HASIL.kmz"
+
+
+def periksa_distribusi(path_hasil, path_masukan):
+    """Jumlah objek (placemark) masukan di luar folder 'Feeder' yang tidak ada lagi di file HASIL (nama + geometri +
+    folder sama). 0 = file HASIL lengkap. Folder Feeder memang diganti, jadi tidak dibandingkan."""
+    from collections import Counter
+    from . import kml_aman
+
+    def objek(p):
+        return Counter((tuple(pm["path"][1:]), pm["name"], str(pm["geoms"])) for pm in kml_aman.placemarks(p)
+                       if "Feeder" not in pm["path"])
+    masuk, hasil = objek(path_masukan), objek(path_hasil)
+    return sum((masuk - hasil).values())
 
 
 def tulis_distribusi(h, path_masukan, path, prm, ikon_lokal=None):
@@ -1180,8 +1223,11 @@ def tulis_distribusi(h, path_masukan, path, prm, ikon_lokal=None):
         kml = zf.read(nm).decode("utf-8")
         lain = {n: zf.read(n) for n in zf.namelist() if n != nm and not n.endswith("/")}
     pos = _cari_folder(kml, "Feeder")
-    if pos is None:
-        raise ValueError("folder Feeder tidak ada di KMZ distribusi")
+    if pos is None:     # tanpa folder Feeder: sisipkan folder Feeder baru tepat sebelum folder Distribution
+        dpos = _cari_folder(kml, "Distribution")
+        if dpos is None:
+            raise ValueError("folder Feeder dan Distribution tidak ada di KMZ distribusi")
+        pos = (dpos[0], dpos[0])
     w = _W()
     _styles(w, ikon_lokal or {})
     gaya = "".join(w.o)
@@ -1192,8 +1238,11 @@ def tulis_distribusi(h, path_masukan, path, prm, ikon_lokal=None):
     for sid in set(re.findall(r'<Style id="([^"]+)"', gaya)):
         gaya = gaya.replace('<Style id="%s">' % sid, '<Style id="tbk_%s">' % sid)
         isi = isi.replace("<styleUrl>#%s</styleUrl>" % sid, "<styleUrl>#tbk_%s</styleUrl>" % sid)
+    # berkas masukan yang memakai awalan namespace (<kml:Folder>, Bitung 30-11-2026): tag Tembuku ikut berawalan sama
+    ns = _awalan_ns(kml)
+    gaya, isi = _beri_awalan(gaya, ns), _beri_awalan(isi, ns)
     kml = kml[:pos[0]] + isi + kml[pos[1]:]
-    m = re.search(r"<Document[^>]*>\s*(<name>[^<]*</name>)?", kml)
+    m = re.search(r"<(?:\w+:)?Document[^>]*>\s*(<(?:\w+:)?name>[^<]*</(?:\w+:)?name>)?", kml)
     sisip = m.end() if m else 0
     kml = kml[:sisip] + "\n<!-- Desain feeder: Tembuku. Data jalan (c) OpenStreetMap contributors, ODbL -->" + gaya + \
         kml[sisip:]

@@ -139,6 +139,7 @@ class Data(object):
                 d["fdt_di_feeder"] = sorted(fdt)
                 d["tube_traksi"] = set(inf.get("tube") or ())
                 d["area"] = str(inf.get("area") or "").strip()      # nama cluster traksi (keterangan COLO CABLE)
+                d["cluster"] = str(inf.get("cluster") or "").strip()  # ID cluster traksi (aturan 25, 30-11-2026)
                 # mis. "Feeder 6" dipakai juga untuk keterangan saran dan penjelasan
                 d["pop_nama"] = self.nama_pop(k["pop_folder"], c)
                 out.append(d)
@@ -554,6 +555,15 @@ def analisis(fdt, data, prm=None, log=None):
     # titik slack/closure existing feeder di kabel kandidat: simpul graf bertanda (calon titik sambung utama)
     tanda = {}
     titik_feeder = {}
+    # titik yang disisipkan di tengah satu ruas kabel (slack/closure, proyeksi FDT) dirangkai berurutan di sepanjang ruas
+    # itu. Tanpa ini dua titik di ruas yang sama hanya tersambung lewat ujung-ujung ruas: Bitung BIT1-BAH02-H01 (ruas
+    # kabel 96C ratusan meter) slack 35 m dari FDT terukur 604 m, sehingga slack 335 m yang dipakai (aturan 24)
+    sisip = {}
+
+    def catat_sisip(kid, k, nb, j):
+        a = k["xy"][nb[1]]
+        sisip.setdefault((kid, nb[1]), []).append((math.hypot(nb[3][0] - a[0], nb[3][1] - a[1]), j))
+
     if pop:
         for kid, k in kand.items():
             if k["sumber"] != "COMPILE":
@@ -572,6 +582,7 @@ def analisis(fdt, data, prm=None, log=None):
                 b = G.simpul(k["xy"][nb[1] + 1], kid)
                 G.tepi(j, a, "KABEL", kid, prm["faktor_tiang_eksisting"])
                 G.tepi(j, b, "KABEL", kid, prm["faktor_tiang_eksisting"])
+                catat_sisip(kid, k, nb, j)
                 lama = tanda.get(j)
                 if lama is None or nb[0] < lama["jarak_m"] or (tf["jenis"] == "closure" and lama["jenis"] != "closure"):
                     tanda[j] = dict(tf, jarak_m=round(nb[0], 1), kabel=kid)
@@ -593,6 +604,12 @@ def analisis(fdt, data, prm=None, log=None):
             G.tepi(j, a, "KABEL", kid, prm["faktor_tiang_eksisting"])
             G.tepi(j, b, "KABEL", kid, prm["faktor_tiang_eksisting"])
             G.tepi(nf, j, "BEBAS", None, fb)
+            catat_sisip(kid, k, nb, j)
+    for (kid, _i), daftar_j in sisip.items():
+        daftar_j.sort(key=lambda x: x[0])
+        for (_d1, j1), (_d2, j2) in zip(daftar_j, daftar_j[1:]):
+            if j1 != j2:
+                G.tepi(j1, j2, "KABEL", kid, prm["faktor_tiang_eksisting"])
 
     distA, prevA = G.dijkstra(nf, maks=rad * 3)
     distB = prevB = None
@@ -619,7 +636,9 @@ def analisis(fdt, data, prm=None, log=None):
     daftar = []
     for kid, nodes in per_ref.items():
         k = kand[kid]
+        n_awal = len(daftar)
         best = best_any = best_slack = best_closure = None
+        slack_rec = []
         for v in nodes:
             c = distA[v]
             if c == INF:
@@ -636,8 +655,8 @@ def analisis(fdt, data, prm=None, log=None):
                 best_any = rec
             if searah and (best is None or c < best[0]):
                 best = rec
-            if searah and v in tanda and (best_slack is None or c < best_slack[0]):
-                best_slack = rec
+            if searah and v in tanda:
+                slack_rec.append(rec)
             # closure existing di kabel ini: arah dinilai longgar (belokan lokal di ujung kabel, mis. 120 m terakhir
             # kabel 96C Banda Aceh F5 berbelok 106 derajat, bukan alasan membuang closure di feeder yang searah)
             if v in tanda and tanda[v].get("jenis") == "closure" and \
@@ -646,6 +665,12 @@ def analisis(fdt, data, prm=None, log=None):
                 best_closure = rec
         if best_any is None:
             continue
+        # aturan 24 (30-11-2026): suntik dari slack TERDEKAT ke FDT = kabel baru terpendek dalam METER (bukan biaya graf:
+        # tiang existing berbobot murah, sehingga slack yang lebih jauh bisa 'lebih murah'); seri -> biaya lebih kecil
+        if slack_rec:
+            slack_rec.sort(key=lambda r: r[0])
+            best_slack = min(slack_rec[:12], key=lambda r: (
+                round(_rakit_rute(G, prevA, r[1], byid, prm["faktor_garis_bantu"])["panjang_m"]), r[0]))
         pilihan = best if best is not None and best[0] <= best_any[0] * 1.5 else best_any
         # 1.6.1: kabel BARU usulan FDT lain di proses ini (proyek yang sama) belum dibangun - closure-nya dipasang di
         # titik terbaik (dekat FDT ini), bukan dipaksa ke slack/closure di pangkalnya. Dua FDT satu proyek = satu kabel
@@ -693,6 +718,26 @@ def analisis(fdt, data, prm=None, log=None):
             d2 = _nilai_kandidat(G, k, best_slack, prevA, distB, prevB, prm, P, byid, tanda, koridor_feeder, data, L)
             d2["fisik"] = str(d2["fisik"]) + "|slack"
             daftar.append(d2)
+        # 1.6.14 (feedback Uluindano 01-12-2026): titik sambung kabel ini gugur HANYA karena kabel barunya berbelok
+        # (closure terdekat di ujung jalan memutar) -> slack/closure berikutnya di kabel yang sama dicoba, urut kabel
+        # baru terpendek, dan yang pertama lolos dipakai. Tanpa ini seluruh kabel hilang dan FDT ditarik ke closure 144
+        # di POP (kabel baru 2,7 km, tube T9) padahal slack Feeder 2 sejauh 1,1 km dengan tube T5 kosong.
+        baru = daftar[n_awal:]
+        if baru and slack_rec and not any(d["lolos"] for d in baru) and all(d.get("hanya_belok") for d in baru):
+            sudah = {d["tap_simpul"] for d in baru}
+            urut = sorted((r for r in slack_rec[:12] if r[1] not in sudah), key=lambda r: (
+                round(_rakit_rute(G, prevA, r[1], byid, prm["faktor_garis_bantu"])["panjang_m"]), r[0]))
+            for r in urut:
+                d3 = _nilai_kandidat(G, k, r, prevA, distB, prevB, prm, P, byid, tanda, koridor_feeder, data, L)
+                if d3["lolos"]:
+                    d3["fisik"] = str(d3["fisik"]) + "|slack"
+                    d3["catatan"].append(T(
+                        "titik sambung terdekat di kabel ini (%s, kabel baru %s) jalannya terlalu memutar, jadi dipakai "
+                        "titik sambung berikutnya di kabel yang sama",
+                        "the nearest tap on this cable (%s, new cable %s) winds too much, so the next tap on the same "
+                        "cable is used") % (label_tap(baru[0].get("tap_slack")) or "-", m(baru[0]["kabel_baru_m"])))
+                    daftar.append(d3)
+                    break
     daftar = _gabung_fisik(daftar)
     daftar.sort(key=lambda d: d["skor"])
     hasil["kandidat"] = daftar[:12]
@@ -1305,7 +1350,8 @@ def _nilai_kandidat(G, k, pilihan, prevA, distB, prevB, prm, P, byid, tanda, kor
             fe or 0, fe or 0, round(100 * koridor), round(100 * prm["koridor_min"])))
     # selisih kurang dari satu bentang tiang bukan 'berbelok' (uji geser 23-11-2026: kabel 53 m vs lurus 34 m ditolak,
     # FDT lalu ditarik 3,2 km ke feeder lain)
-    if lurus < prm["detour_lurus_maks_m"] and detour > prm["detour_maks"] and pjg - lurus > DETOUR_LEBIH_MIN_M:
+    belok = lurus < prm["detour_lurus_maks_m"] and detour > prm["detour_maks"] and pjg - lurus > DETOUR_LEBIH_MIN_M
+    if belok:
         gagal.append(T("kabel barunya terlalu berbelok: %s jarak lurus (paling banyak %s)",
                        "the new cable winds too much: %s the straight distance (at most %s)") % (
             kali(detour), kali(prm["detour_maks"])))
@@ -1391,7 +1437,7 @@ def _nilai_kandidat(G, k, pilihan, prevA, distB, prevB, prm, P, byid, tanda, kor
             "colo_m": None if colo_m is None else round(colo_m), "colo_xy": colo_xy, "colo_gambar_xy": colo_gambar, "jalur_serat_m": round(jalur_serat),
             "rute": rute, "budget": bud, "gagal": gagal, "catatan": alasan, "skor": skor, "koridor_sendiri": koridor,
             "tap_slack": tap_slack, "core_cabang": core_cabang, "core_dari": core_dari,
-            "lolos": not gagal and st == "LOLOS", "biaya": c,
+            "lolos": not gagal and st == "LOLOS", "biaya": c, "hanya_belok": belok and len(gagal) == 1,
             "kelompok_sesuai": sesuai, "di_pop": di_pop, "colo_rasio": round(colo_rasio, 3),
             "biaya_relatif": round(biaya_rel), "colo_pole_m": round(tiang), "new_infra_m": round(infra_baru)}
 
@@ -1523,6 +1569,10 @@ def label_colo_kabel(k):
         area = str(k.get("area") or "").strip()
         if not area:
             area = re.sub(r"\.km[lz]$", "", str(k.get("traksi") or ""), flags=re.I)
+        # aturan 25 (30-11-2026): nama cluster dilengkapi ID cluster, seperti nama folder traksi ('<ID>_<area>')
+        clus = str(k.get("cluster") or "").strip()
+        if clus and clus not in area:
+            area = "%s_%s" % (clus, area) if area else clus
         return ("Colo Cable F%d Feeder %s" % (fe, area)) if fe is not None else ("Colo Cable %s" % area)
     nama = str(k.get("nama") or "").strip() or "-"
     d2 = str(k.get("descr2") or "").strip()
@@ -1854,10 +1904,34 @@ def label_infra_akhir(h, jalur_ll, tiang_ll=(), prm=None):
                 else:
                     seg.append([k, None, [a, b]])
         for i in range(1, len(seg) - 1):
-            if seg[i][0] == NEW_INFRA and seg[i - 1][0] in tiang_kls and seg[i + 1][0] in tiang_kls and \
+            if seg[i][0] in (NEW_INFRA, GARIS_BANTU) and seg[i - 1][0] in tiang_kls and seg[i + 1][0] in tiang_kls and \
                     geo.panjang(seg[i][2]) < SPAN_TIANG_M:
                 seg[i][0] = seg[i - 1][0]
+        # 1.6.8: potongan pendek di UJUNG rute juga bukan tiang baru - dari slack/closure existing (sudah di tiang) ke
+        # jalur tiang, atau turunan dari tiang terakhir ke FDT (Gorontalo H02: 11 m dari Ext Closure diberi 2 tiang 9 m;
+        # Bitung H01: turunan 4 m ke FDT diminta 'gambar ulang garis bantu')
+        if len(seg) >= 2:
+            for i, j in ((0, 1), (len(seg) - 1, len(seg) - 2)):
+                if seg[i][0] in (NEW_INFRA, GARIS_BANTU) and seg[j][0] in tiang_kls and \
+                        geo.panjang(seg[i][2]) < SPAN_TIANG_M:
+                    seg[i][0] = seg[j][0]
+        bantu_lama = float(r.get("bantu_m") or 0)
+        r["bantu_m"] = sum(geo.panjang(s[2]) for s in seg if s[0] == GARIS_BANTU)
+        if bantu_lama > 1 and abs(r["bantu_m"] - bantu_lama) > 0.5:
+            pesan = T("Masih ada %s garis bantu lurus karena di bagian itu tidak ada data jalan atau kabel. "
+                      "Gambar ulang mengikuti tiang atau jalan.",
+                      "%s of the route is still a straight helper line (no road or cable data there): redraw "
+                      "it along poles or the road.")
+            h["peringatan"] = [p for p in h.get("peringatan", []) if p != pesan % m(bantu_lama)]
+            if r["bantu_m"] > 1:
+                h["peringatan"].append(pesan % m(r["bantu_m"]))
         r["segmen"] = seg
+        # tiang 9 m penyeberangan hanya di ruas yang TETAP New Infra (1.6.7, Bitung BIT1-BAH02-H01: kabel 39 m seluruhnya
+        # di tiang existing tetapi tertulis 2 tiang 9 m baru dari celah 4 m yang sudah menjadi Colo Pole, aturan 20)
+        if r.get("seberang"):
+            baru = [s[2] for s in seg if s[0] in (NEW_INFRA, GARIS_BANTU) and len(s[2]) >= 2]
+            r["seberang"] = [(a, b) for a, b in r["seberang"]
+                             if baru and _dekat_garis(((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0), baru, 15.0)]
         # angka penjelasan (persen di tiang, 'sisanya perlu tiang baru') ikut label baru; biaya keputusan tidak diubah
         pjg = geo.panjang(r["titik"])
         tiang_m = sum(geo.panjang(s[2]) for s in seg if s[0] in tiang_kls)
@@ -2001,6 +2075,65 @@ def _ikut_feeder_proyek(lolos, h):
     return depan + [k for k in lolos if not sama(k)]
 
 
+def _slack_terdekat_feeder(lolos, prm):
+    """Aturan 24 (30-11-2026): suntik dari slack TERDEKAT ke FDT. Feeder yang sama bisa punya beberapa kabel (traksi
+    cluster lain) dengan titik sambung masing-masing; urutan biaya bisa memilih slack yang lebih jauh (Jambi TNG02-H10:
+    slack 2.333 m di F6_T2,3,4 padahal F6_T1 punya slack 2.077 m). Di antara titik sambung slack/closure existing pada
+    feeder, POP, tube dan ukuran kabel yang SAMA dengan pilihan teratas, dipakai yang kabel barunya terpendek; closure
+    existing tetap didahulukan bila paling banyak closure_utama_m lebih panjang (aturan 4)."""
+    if not lolos:
+        return lolos
+    k0 = lolos[0]
+    tap = lambda k: (k.get("tap_slack") or {}).get("jenis")  # noqa: E731
+    if tap(k0) not in ("slack", "closure") or k0.get("feeder_int") is None:
+        return lolos
+    tube = lambda k: (k.get("kap_info") or {}).get("tube")  # noqa: E731
+    sama = [k for k in lolos if tap(k) in ("slack", "closure") and k.get("feeder_int") == k0.get("feeder_int")
+            and k.get("pop_nama") == k0.get("pop_nama") and tube(k) == tube(k0)
+            and k.get("core_cabang") == k0.get("core_cabang")]
+    pj = lambda k: float(k.get("kabel_baru_m") or 0)  # noqa: E731
+    dekat = min(sama, key=lambda k: (pj(k), k["skor"]))
+    cl = [k for k in sama if tap(k) == "closure"]
+    pilih = dekat
+    if cl:
+        c = min(cl, key=lambda k: (pj(k), k["skor"]))
+        if pj(c) <= pj(dekat) + float(prm.get("closure_utama_m", 100.0)):
+            pilih = c
+    if pilih is k0:
+        return lolos
+    return [pilih] + [k for k in lolos if k is not pilih]
+
+
+def _utamakan_48f(lolos, h, prm):
+    """Aturan 2 (30-11-2026): FDT dekat (jalur <= batas_48f_km) mendahulukan jalur 48F (T9-T12) bila kabel barunya
+    paling banyak toleransi_48f_m lebih panjang daripada pilihan terdekat di jalur 96F (T1-T8); T1-T8 disisakan untuk
+    FDT yang jauh (hanya jalur 96F yang bisa melayani FDT > 4 km). Lebih dari itu: pilihan terdekat tetap dipakai
+    (Bitung BIT1-BAH02-H01: 48F +1,2 km -> tetap F2_T7). FDT proyek yang mengikuti feeder FDT pertama tidak dipindah."""
+    tol = float(prm.get("toleransi_48f_m", 200.0) or 0.0)
+    if tol <= 0 or not lolos or (h.get("fdt") or {}).get("_proyek_feeder"):
+        return lolos
+    k0 = lolos[0]
+    kel = lambda k: (k.get("kap_info") or {}).get("kelompok")  # noqa: E731
+    tap = lambda k: (k.get("tap_slack") or {}).get("jenis")  # noqa: E731
+    pj = lambda k: float(k.get("kabel_baru_m") or 0)  # noqa: E731
+    if kel(k0) != "96F" or tap(k0) == "usulan":
+        return lolos
+    c48 = [k for k in lolos if kel(k) == "48F" and tap(k) != "usulan"]
+    if not c48:
+        return lolos
+    pilih = min(c48, key=lambda k: (pj(k), k["skor"]))
+    if pj(pilih) > pj(k0) + tol:
+        return lolos
+    pilih["alasan_48f"] = T(
+        "Dipakai jalur 48F (T9-T12) karena FDT ini %s dari POP (batas %s) dan kabel barunya hanya %s lebih panjang "
+        "daripada pilihan terdekat di jalur 96F (%s, %s); tube T1-T8 disisakan untuk FDT yang jauh.",
+        "The 48F path (T9-T12) is used because this FDT is %s from the POP (limit %s) and its new cable is only %s "
+        "longer than the nearest option on the 96F path (%s, %s); tubes T1-T8 are kept for far FDTs.") % (
+        km(pilih.get("jalur_serat_m") or 0), km(float(prm["batas_48f_km"]) * 1000.0), m(max(0.0, pj(pilih) - pj(k0))),
+        k0.get("nama") or k0.get("id"), m(pj(k0)))
+    return [pilih] + [k for k in lolos if k is not pilih]
+
+
 def _putuskan(h, prm):
     fb = h["feeder_baru"]
     if h["pop"] is None:
@@ -2036,6 +2169,10 @@ def _putuskan(h, prm):
     lolos = _urut_setara([k for k in h["kandidat"] if k["lolos"]], bool(prm.get("utamakan_aturan_6km", False)), prm)
     lolos = [k for k in lolos if not k.get("memutar")] + [k for k in lolos if k.get("memutar")]
     lolos = _ikut_feeder_proyek(lolos, h)
+    lolos = _slack_terdekat_feeder(lolos, prm)
+    for k in lolos:
+        k.pop("alasan_48f", None)
+    lolos = _slack_terdekat_feeder(_utamakan_48f(lolos, h, prm), prm)
     lain = [k for k in h["kandidat"] if not k["lolos"]]
     lain.sort(key=lambda d: d["skor"])
     h["kandidat"] = lolos + lain
@@ -2061,9 +2198,14 @@ def _putuskan(h, prm):
                              "(loss %s of the %s limit, besides a %s reserve).") % (
             k["nama"] or k["id"], db((bud.get("total_db") or 0) - prm["margin_db"]), db(prm["kelas_olt_db"]),
             db(prm["margin_db"])))
+        if k.get("alasan_48f"):
+            h["alasan"].append(k["alasan_48f"])
         if k.get("biaya_relatif") is not None:
-            h["alasan"].append(T("Biayanya paling hemat: %s (numpang kabel %s x%s, numpang tiang %s x%s, tiang baru %s x%s).",
-                                 "The lowest cost: %s (riding cable %s x%s, riding poles %s x%s, new poles %s x%s).") % (
+            h["alasan"].append((T("Biayanya: %s (numpang kabel %s x%s, numpang tiang %s x%s, tiang baru %s x%s).",
+                                  "Cost: %s (riding cable %s x%s, riding poles %s x%s, new poles %s x%s).")
+                                if k.get("alasan_48f") else
+                                T("Biayanya paling hemat: %s (numpang kabel %s x%s, numpang tiang %s x%s, tiang baru %s x%s).",
+                                  "The lowest cost: %s (riding cable %s x%s, riding poles %s x%s, new poles %s x%s).")) % (
                 "{:,}".format(k["biaya_relatif"]).replace(",", "."), m(k.get("colo_m") or 0),
                 prm.get("biaya_colo_cable", 1), m(k.get("colo_pole_m") or 0), prm.get("biaya_colo_pole", 20),
                 m(k.get("new_infra_m") or 0), prm.get("biaya_new_infra", 100)))

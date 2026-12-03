@@ -97,6 +97,8 @@ def susun(h, prm):
     b2 = []
     batas = float(prm.get("batas_48f_km", 4.0))
     oleh = h.get("dipilih_desainer")
+    if (h.get("terpilih") or {}).get("alasan_48f") and not oleh:
+        b2.append(h["terpilih"]["alasan_48f"])
     if oleh == "SARAN":
         b2.append(T("Desainer memilih Saran Tembuku. Aturan yang dilonggarkan dan akibatnya ada di bagian Saran Tembuku.",
                     "The designer chose Tembuku's suggestion. The rule that was relaxed and what it means are under "
@@ -142,8 +144,8 @@ def susun(h, prm):
             b2.append(T("Biaya relatifnya %s%s. Hitungannya: numpang kabel %s m x1, numpang tiang %s m x20, tiang baru "
                         "%s m x100.", "Its relative cost is %s%s. Worked out as: riding cable %s m x1, riding poles %s m "
                         "x20, new poles %s m x100.") % (
-                _rupa(sel["biaya_relatif"]), "" if oleh else T(", paling hemat di antara feeder yang memenuhi syarat",
-                                                                ", the lowest of the feeders that qualify"),
+                _rupa(sel["biaya_relatif"]), "" if oleh or sel.get("alasan_48f") else T(
+                    ", paling hemat di antara feeder yang memenuhi syarat", ", the lowest of the feeders that qualify"),
                 _rupa(sel.get("colo_m")), _rupa(sel.get("colo_pole_m")), _rupa(sel.get("new_infra_m"))))
         if sel.get("memutar"):
             bfb = _saran.biaya_feeder_baru(fb, prm) if fb else None
