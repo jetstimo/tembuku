@@ -22,6 +22,15 @@ LABEL = {"NASIONAL": "Cable inventory (existing network)", "COMPILE": "Feeder de
          "LAIN": "(ignore this file)"}
 TINGKAT_EN = {V.FATAL: "CANNOT RUN", V.PERBAIKI: "AUTO-CORRECTED", V.PERINGATAN: "CHECK", V.INFO: "NOTE"}
 WARNA = {V.FATAL: "#b91c1c", V.PERBAIKI: "#0e7c7b", V.PERINGATAN: "#b45309", V.INFO: "#5b6b78"}
+# aturan yang sering diubah (30-11-2026): (kunci profil, label, langkah, maksimum, desimal); nomor = daftar aturan Word
+ATURAN_UTAMA = (
+    ("batas_tube_kabel_48", "Rule 1 - a 48-fibre cable carries up to (tubes)", 1, 8, 0),
+    ("batas_48f_km", "Rule 2 - 48F path (T9-T12) only up to (km)", 0.5, 20, 1),
+    ("toleransi_48f_m", "Rule 2 - near FDT takes 48F if its cable is at most this much longer (m)", 50, 3000, 0),
+    ("closure_utama_m", "Rule 4 - existing closure first if its cable is at most this much longer (m)", 50, 3000, 0),
+    ("margin_db", "Rule 12 - signal reserve kept (dB)", 0.5, 10, 1),
+    ("cabang_maks_m", "Rule 13 - longest new cable (m)", 500, 20000, 0),
+)
 
 
 def e_ya():
@@ -34,9 +43,27 @@ class DialogTembuku(QtWidgets.QDialog):
         self.plugin = plugin
         self.st = QgsSettings()
         self.setWindowTitle("Tembuku - Design Feeders")
-        self.setMinimumSize(760, 640)
+        self.setMinimumSize(780, 560)
         self.sesi = None
-        lay = QtWidgets.QVBoxLayout(self)
+        # 1.6.5: isi jendela bisa digulir, jadi tiap bagian (daftar berkas, pemeriksaan, Main rules, Advanced) punya
+        # tinggi yang nyaman dan tidak saling menjepit; tombol Run/Close tetap di bawah, selalu terlihat
+        luar = QtWidgets.QVBoxLayout(self)
+        gulir = QtWidgets.QScrollArea()
+        gulir.setWidgetResizable(True)
+        gulir.setFrameShape(qtc.e(QtWidgets.QFrame, "Shape", "NoFrame"))
+        isi = QtWidgets.QWidget()
+        gulir.setWidget(isi)
+        luar.addWidget(gulir, 1)
+        lay = QtWidgets.QVBoxLayout(isi)
+        lay.setContentsMargins(0, 0, 6, 0)
+        try:
+            ag = self.screen().availableGeometry() if hasattr(self, "screen") and self.screen() else None
+        except (AttributeError, RuntimeError):
+            ag = None
+        if ag is not None:
+            self.resize(min(1100, int(ag.width() * 0.8)), int(ag.height() * 0.9))
+        else:
+            self.resize(980, 820)
         judul = QtWidgets.QLabel("<b style='font-size:14px'>1. Your data</b> &nbsp; Choose the folder that holds your KMZ "
                                  "files: the cable inventory and/or the feeder design compilation, a KMZ with the FDT "
                                  "points to design, and the POP list. Tembuku works out what each file is; you can "
@@ -77,6 +104,7 @@ class DialogTembuku(QtWidgets.QDialog):
         self.tabel.horizontalHeader().setSectionResizeMode(1, qtc.TO_CONTENTS)
         self.tabel.horizontalHeader().setSectionResizeMode(2, qtc.STRETCH)
         self.tabel.horizontalHeader().setSectionResizeMode(3, qtc.TO_CONTENTS)
+        self.tabel.setMinimumHeight(190)        # sekitar 6 berkas terlihat tanpa menggulir
         lay.addWidget(self.tabel, 2)
         bb = QtWidgets.QHBoxLayout()
         self.b_hapus = QtWidgets.QPushButton("Remove selected")
@@ -103,6 +131,7 @@ class DialogTembuku(QtWidgets.QDialog):
                                        "<span style='color:#b91c1c'>cannot run until fixed</span> &nbsp; "
                                        ""))
         self.temuan = QtWidgets.QTextBrowser()
+        self.temuan.setMinimumHeight(150)
         lay.addWidget(self.temuan, 2)
 
         lay.addWidget(QtWidgets.QLabel("<b style='font-size:14px'>3. Results</b>"))
@@ -119,6 +148,40 @@ class DialogTembuku(QtWidgets.QDialog):
         self.c_osm.setChecked(self.st.value("tembuku/osm", "1") == "1")
         f2.addRow("", self.c_osm)
         lay.addLayout(f2)
+
+        # 1.6.5: aturan yang sering diubah atasan ada di sini (selalu terlihat), bukan di antara 75 baris Advanced.
+        # Nilainya SAMA dengan baris di tabel Advanced (satu sumber: tabel), jadi simpan & 'Restore' tetap satu jalan.
+        lay.addWidget(QtWidgets.QLabel("<b style='font-size:14px'>4. Main rules</b> &nbsp; the rules that are often "
+                                       "adjusted (same values as in Advanced)"))
+        self.utama = QtWidgets.QGroupBox()
+        self.utama.setToolTip("These are the same values as in the Advanced table. Changed values turn yellow there.")
+        self.utama.setStyleSheet("QGroupBox{border:1px solid #0e7c7b;border-radius:6px;background:#f2fbfa;}"
+                                 "QLabel{font-size:11pt;} QDoubleSpinBox{font-size:11pt;font-weight:bold;"
+                                 "min-height:30px;min-width:150px;max-width:190px;}"
+                                 "QPushButton{font-size:10pt;min-height:28px;}")
+        fu = QtWidgets.QFormLayout(self.utama)
+        fu.setFieldGrowthPolicy(qtc.e(QtWidgets.QFormLayout, "FieldGrowthPolicy", "FieldsStayAtSizeHint"))
+        fu.setContentsMargins(12, 10, 12, 10)
+        fu.setHorizontalSpacing(16)
+        fu.setVerticalSpacing(6)
+        fu.setLabelAlignment(qtc.e(QtCore.Qt, "AlignmentFlag", "AlignRight") | qtc.e(QtCore.Qt, "AlignmentFlag",
+                                                                                  "AlignVCenter"))
+        self.s_utama = {}
+        for k, label, langkah, maks, desimal in ATURAN_UTAMA:
+            sp = QtWidgets.QDoubleSpinBox()
+            sp.setDecimals(desimal)
+            sp.setRange(0, maks)
+            sp.setSingleStep(langkah)
+            sp.setToolTip("%s\nDefault: %s" % (profil.PENJELASAN_EN[k][1], profil.BAWAAN[k][0]))
+            sp.valueChanged.connect(lambda v, k=k: self._utama_ke_tabel(k, v))
+            fu.addRow(label, sp)
+            self.s_utama[k] = sp
+        b_utama = QtWidgets.QPushButton("Restore default main rules")
+        b_utama.clicked.connect(lambda: [self.s_utama[k].setValue(float(profil.BAWAAN[k][0])) for k in self.s_utama])
+        fu.addRow("", b_utama)
+        self.utama.setSizePolicy(qtc.e(QtWidgets.QSizePolicy, "Policy", "Preferred"),
+                                 qtc.e(QtWidgets.QSizePolicy, "Policy", "Fixed"))   # tidak terjepit saat jendela kecil
+        lay.addWidget(self.utama)
 
         self.lanjut = QtWidgets.QGroupBox("Advanced (decision settings and your own road layer)")
         self.lanjut.setToolTip("Most users never need this. The default values were calibrated on real approved designs.")
@@ -154,6 +217,10 @@ class DialogTembuku(QtWidgets.QDialog):
         self.t_prm = QtWidgets.QTableWidget(0, 3)
         self.t_prm.setHorizontalHeaderLabels(["Setting", "Value", "What it means"])
         self.t_prm.horizontalHeader().setSectionResizeMode(2, qtc.STRETCH)
+        self.t_prm.setMinimumHeight(420)        # sekitar 13 pengaturan terlihat sekaligus
+        self.t_prm.setColumnWidth(0, 330)       # nama pengaturan terbaca utuh (dulu terpotong '...')
+        self.t_prm.setColumnWidth(1, 90)
+        self.t_prm.setWordWrap(True)
         gl.addWidget(self.t_prm)
         b_reset = QtWidgets.QPushButton("Restore default values")
         b_reset.clicked.connect(lambda: (self._isi_prm({}), self.st.setValue("tembuku/route_existing", "")))
@@ -161,6 +228,7 @@ class DialogTembuku(QtWidgets.QDialog):
         self.lanjut.toggled.connect(self.isi_lanjut.setVisible)
         self.isi_lanjut.setVisible(False)
         lay.addWidget(self.lanjut)
+        self.t_prm.itemChanged.connect(self._tabel_ke_utama)
         self._isi_prm(json.loads(self.st.value("tembuku/prm", "{}") or "{}"))
 
         tombol = QtWidgets.QHBoxLayout()
@@ -192,11 +260,11 @@ class DialogTembuku(QtWidgets.QDialog):
         tombol.addWidget(self.b_klik)
         tombol.addWidget(self.b_jalan)
         tombol.addWidget(b_tutup)
-        lay.addLayout(tombol)
+        luar.addLayout(tombol)                          # di luar area gulir: selalu terlihat
         self.petunjuk = QtWidgets.QLabel("")            # tells the user what to do next, in one line
         self.petunjuk.setWordWrap(True)
         self.petunjuk.setStyleSheet("color:#2b3a8f")
-        lay.addWidget(self.petunjuk)
+        luar.addWidget(self.petunjuk)
         if self.w_folder.filePath() or self.tambahan:
             self.periksa()
         else:
@@ -225,6 +293,44 @@ class DialogTembuku(QtWidgets.QDialog):
             self.t_prm.setItem(r, 0, a)
             self.t_prm.setItem(r, 1, b)
             self.t_prm.setItem(r, 2, c)
+        self._tabel_ke_utama()
+
+    def _baris_prm(self, k):
+        for r in range(self.t_prm.rowCount()):
+            it = self.t_prm.item(r, 0)
+            if it is not None and it.data(qtc.USER_ROLE) == k:
+                return r
+        return None
+
+    def _utama_ke_tabel(self, k, v):
+        """Angka di 'Main rules' diubah -> baris yang sama di tabel Advanced ikut berubah (kuning bila bukan bawaan)."""
+        r = self._baris_prm(k)
+        if r is None or self.t_prm.item(r, 1) is None:
+            return
+        v0 = profil.BAWAAN[k][0]
+        teks = str(int(round(v))) if isinstance(v0, int) else str(round(float(v), 3))
+        it = self.t_prm.item(r, 1)
+        if it.text().strip() == teks:
+            return
+        self.t_prm.blockSignals(True)
+        it.setText(teks)
+        it.setBackground(QtGui.QBrush(QtGui.QColor("#fff4cc" if float(v) != float(v0) else "#ffffff")))
+        self.t_prm.blockSignals(False)
+
+    def _tabel_ke_utama(self, item=None):
+        """Tabel Advanced diisi/diubah -> angka di 'Main rules' ikut (tanpa memicu balik)."""
+        for k, sp in getattr(self, "s_utama", {}).items():
+            r = self._baris_prm(k)
+            if r is None or self.t_prm.item(r, 1) is None:
+                continue
+            try:
+                v = float(self.t_prm.item(r, 1).text().strip().replace(",", "."))
+            except ValueError:
+                continue
+            if sp.value() != v:
+                sp.blockSignals(True)
+                sp.setValue(v)
+                sp.blockSignals(False)
 
     def prm(self):
         out, salah = {}, []

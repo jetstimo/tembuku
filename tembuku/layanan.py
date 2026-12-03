@@ -60,13 +60,18 @@ def folder_ikon_data(paths, naik=2):
     return out
 
 
+IKON_BAWAAN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "ikon")
+
+
 def baca_ikon(folder_cache, maks=512 * 1024, paths=None):
-    """Ikon organisasi (opsional): berkas PNG di <folder Tembuku>/ikon, Documents/Tembuku/ikon, atau folder ikon tim di
-    sekitar berkas data (mis. "ICON APD FTTH"). Hanya PNG asli (dicek dari tanda berkas) dan berukuran wajar; tidak ikut
-    di plugin, tetap di komputer pengguna. Bila nama berkas sama, yang lebih dulu ditemukan dipakai."""
+    """Ikon: 1.6.9 (arahan 'IKON TEMBUKU UPDATE', folder ICON FEEDER) - Closure 48/96, CL_144, CL_288 dan FDT ioh ikut di
+    plugin (assets/ikon) dan selalu didahulukan, jadi simbol closure/FDT sama di setiap komputer dan wilayah; 1.6.10: ikon
+    tiang tim (6m, ICONFTTH-7M, ICONFTTH-9m) juga ikut. Ikon lain tetap dari <folder Tembuku>/ikon, Documents/Tembuku/ikon, atau folder ikon tim di sekitar berkas data
+    (mis. "ICON APD FTTH"). Hanya PNG asli (dicek dari tanda berkas) dan berukuran wajar. Bila nama berkas sama, yang
+    lebih dulu ditemukan dipakai."""
     out = {}
-    for d in [os.path.join(folder_cache or "", "ikon"), os.path.join(os.path.expanduser("~"), "Documents", "Tembuku", "ikon")] \
-            + folder_ikon_data(paths):
+    for d in [IKON_BAWAAN, os.path.join(folder_cache or "", "ikon"),
+              os.path.join(os.path.expanduser("~"), "Documents", "Tembuku", "ikon")] + folder_ikon_data(paths):
         if not os.path.isdir(d):
             continue
         for f in sorted(os.listdir(d)):
@@ -84,6 +89,40 @@ def lokasi_istilah(folder_cache):
     kode. Urutan: folder profil QGIS -> Dokumen pengguna. Berkas pertama yang ada dipakai."""
     return [os.path.join(folder_cache or "", "istilah.json"),
             os.path.join(os.path.expanduser("~"), "Documents", "Tembuku", "istilah.json")]
+
+
+SAMA_LOKASI_M = 50.0        # FDT lama sejauh ini dari FDT target = FDT yang sama (dipindah / diganti kodenya)
+
+
+JARAK_WILAYAH_M = 25000.0    # FDT sejauh ini tidak mungkin berbagi feeder/POP (feeder FTTH jauh di bawah 12,5 km)
+
+
+def _wilayah_dekat(fdt_lama, targets, batas=JARAK_WILAYAH_M):
+    """True bila salah satu FDT desain lama berada dalam `batas` meter dari salah satu FDT target (wilayah yang sama).
+    Desain lama tanpa lokasi FDT tetap dihitung (aman: perilaku lama)."""
+    lama = [f.get("ll") for f in fdt_lama or [] if f.get("ll")]
+    if not lama:
+        return True
+    return any(geo.haversine(a, t["ll"]) <= batas for a in lama for t in targets if t.get("ll"))
+
+
+def _cluster_sama(f, targets, cluster=None):
+    """FDT f (usulan / desain Tembuku lama) milik cluster yang sedang dirancang ulang? Sama bila kode FDT sama, ID
+    cluster sama, berkas sumber sama, atau letaknya <= SAMA_LOKASI_M dari FDT target (cluster diedit: kode diganti,
+    FDT digeser). Dipakai agar desain lama cluster itu tidak lagi menghuni tube (aturan 23, 30-11-2026)."""
+    kode = str(f.get("kode") or "").upper()
+    clus = str(cluster or f.get("cluster") or "").strip()
+    berkas = os.path.normcase(os.path.basename(str(f.get("berkas") or "")))
+    for t in targets:
+        if kode and kode == str(t.get("kode") or "").upper():
+            return True
+        if clus and clus == str(t.get("cluster") or "").strip():
+            return True
+        if berkas and berkas == os.path.normcase(os.path.basename(str(t.get("berkas") or ""))):
+            return True
+        if f.get("ll") and t.get("ll") and geo.haversine(f["ll"], t["ll"]) <= SAMA_LOKASI_M:
+            return True
+    return False
 
 
 class Dibatalkan(Exception):
@@ -394,7 +433,7 @@ class Sesi(object):
         self.nilai_uji = []
         if not self.uji:
             self._pakai_hasil_lama(targets)
-        self._lupakan_usulan(targets)
+        self._lupakan_usulan(targets, luas=not self.uji)
         self.siapkan_jalan(targets)
         try:
             self.periksa_gambar(targets)
@@ -403,50 +442,116 @@ class Sesi(object):
         n = len(targets)
         self._kec_batch = set()     # desain lama FDT yang dirancang ulang di proses ini (tetap tersembunyi sampai selesai)
         grup = self._siapkan_proyek(targets)
-        for i, f in enumerate(targets):
-            self.progres("Designing FDT %s (%d/%d)" % (f["kode"], i + 1, n), 70 + 25.0 * i / max(n, 1))
-            try:
-                if not f.get("_uji"):
-                    self._kec_batch |= set(f.get("_kecuali") or ())
-                self.data.kecuali = set(f["_uji"]["kecuali"]) if f.get("_uji") else set(self._kec_batch)
-                self.hasil.append(mesin.analisis(f, self.data, self.prm))
-                try:        # label infra saja (keputusan dan biaya tidak berubah)
-                    mesin.label_infra_akhir(self.hasil[-1], getattr(self, "jalur_distribusi", None) or [],
-                                            getattr(self, "tiang_distribusi", None) or [], self.prm)
+        sudah = set()
+        i = 0
+        for f in targets:
+            if id(f) in sudah:
+                continue
+            kel = grup.get(id(f)) or [f]
+            urut = self._urut_proyek(kel, grup) if len(kel) > 1 else [f]
+            for g in urut:
+                sudah.add(id(g))
+                i += 1
+                self.progres("Designing FDT %s (%d/%d)" % (g["kode"], i, n), 70 + 25.0 * (i - 1) / max(n, 1))
+                self.hasil.append(self._rancang_satu(g, grup))
+        self.data.kecuali = set()
+        return self.hasil
+
+    def _rancang_satu(self, f, grup, catat=True):
+        """Analisis satu FDT, label infra, lalu (bukan mode uji) catat usulannya ke buku tube."""
+        try:
+            if not f.get("_uji"):
+                self._kec_batch |= set(f.get("_kecuali") or ())
+            self.data.kecuali = set(f["_uji"]["kecuali"]) if f.get("_uji") else set(self._kec_batch)
+            h = mesin.analisis(f, self.data, self.prm)
+            try:        # label infra saja (keputusan dan biaya tidak berubah)
+                mesin.label_infra_akhir(h, getattr(self, "jalur_distribusi", None) or [],
+                                        getattr(self, "tiang_distribusi", None) or [], self.prm)
+            except Exception as e:
+                _log.note(e, "label infra")
+            if not f.get("_uji"):
+                # FDT berikutnya dalam proses yang sama melihat tube & kabel yang baru diusulkan (tidak dobel)
+                try:
+                    mesin.komit(h, self.data, self.prm)
                 except Exception as e:
-                    _log.note(e, "label infra")
-                if not f.get("_uji"):
-                    # FDT berikutnya dalam proses yang sama melihat tube & kabel yang baru diusulkan (tidak dobel)
-                    try:
-                        mesin.komit(self.hasil[-1], self.data, self.prm)
-                    except Exception as e:
+                    if catat:
                         self.temuan.tambah(V.INFO, "Proses", T("usulan FDT %s tidak bisa dicatat ke buku tube (%s)",
                                                                "the proposal for FDT %s could not be added to the tube "
                                                                "book (%s)") % (f["kode"], str(e)[:100]))
-                    self._catat_feeder_proyek(f, self.hasil[-1], grup)
-                if f.get("_uji"):
-                    from . import uji_akurasi
-                    self.nilai_uji.append(uji_akurasi.nilai(self.hasil[-1]))
-            except Dibatalkan:
-                raise
-            except Exception as e:  # satu FDT gagal tidak menghentikan FDT lain
+                self._catat_feeder_proyek(f, h, grup)
+            if f.get("_uji") and catat:
+                from . import uji_akurasi
+                self.nilai_uji.append(uji_akurasi.nilai(h))
+            return h
+        except Dibatalkan:
+            raise
+        except Exception as e:  # satu FDT gagal tidak menghentikan FDT lain
+            if catat:
                 self.temuan.tambah(V.PERINGATAN, "Proses", T("FDT %s gagal dianalisis (%s); FDT ini ditandai 'Perlu "
                                                              "dirancang manual'", "FDT %s could not be analysed (%s); it "
                                                              "is marked 'Needs manual design'") % (f["kode"], str(e)[:150]),
                                    "", T("rancang FDT ini secara manual dan kirim log ke pembuat",
                                          "design this FDT by hand and send the log to the author"))
-                self.hasil.append(mesin.hasil_gagal(f, self.data, self.prm, str(e)[:150]))
-        self.data.kecuali = set()
-        return self.hasil
+            return mesin.hasil_gagal(f, self.data, self.prm, str(e)[:150])
 
-    def _lupakan_usulan(self, targets):
+    URUT_PROYEK_MAKS = 4        # proyek sampai 4 FDT: semua urutan dicoba (maks. 24); lebih besar: urutan kode FDT
+
+    def _urut_proyek(self, kel, grup):
+        """Urutan FDT dalam satu proyek TIDAK bergantung pada urutan di berkas (30-11-2026: urutan dibalik mengubah
+        feeder baru / titik sambung / tube). Semua urutan dicoba, dipilih yang total kabel barunya paling pendek (FDT
+        pertama membawa kabel proyek, berikutnya menyambung ke kabelnya); seri -> urutan kode FDT. Usulan percobaan
+        dihapus lagi sebelum urutan terpilih dirancang sungguhan."""
+        import itertools
+        dasar = sorted(kel, key=lambda f: str(f.get("kode") or "").upper())
+        if len(dasar) > self.URUT_PROYEK_MAKS:
+            self._pasang_urutan(dasar)
+            return dasar
+        terbaik = None
+        for perm in itertools.permutations(dasar):
+            self._pasang_urutan(perm)
+            total = 0.0
+            for g in perm:
+                h = self._rancang_satu(g, grup, catat=False)
+                total += self._panjang_baru(h)
+            self._lupakan_usulan(perm)
+            if terbaik is None or total < terbaik[0] - 0.5:
+                terbaik = (total, list(perm))
+        self._pasang_urutan(terbaik[1])
+        return terbaik[1]
+
+    @staticmethod
+    def _pasang_urutan(urut):
+        n = len(urut)
+        for j, f in enumerate(urut):
+            f.pop("_proyek_feeder", None)
+            f["_proyek_sisa"] = n - j
+            f["_proyek_id"] = urut[0]["kode"]      # satu proyek = satu berkas hasil (tulis_kmz.kelompok_proyek)
+
+    @staticmethod
+    def _panjang_baru(h):
+        """Kabel baru yang dibangun untuk satu FDT (m); desain manual dihitung sangat mahal."""
+        if h.get("keputusan") == "FEEDER_BARU":
+            fb = h.get("feeder_baru") or {}
+            return float(fb.get("panjang_m") or fb.get("panjang_est_m") or 0.0)
+        k = h.get("terpilih")
+        if not k:
+            return 1e7
+        return float(k.get("kabel_baru_m") or 0.0)
+
+    def _lupakan_usulan(self, targets, luas=False):
         """FDT yang dirancang (ulang) tidak boleh melihat usulannya sendiri dari proses sebelumnya di sesi ini (kabel
         virtual _TEMBUKU_BATCH, tube yang dicatat, FDT tambahan di traksi yang dipetik) - tanpa ini proses kedua
         menyambung ke kabel usulannya sendiri (uji geser 23-11-2026: kabel baru 5 m, nomor tube terus naik). Usulan FDT
-        lain tetap terlihat, jadi FDT yang dirancang satu per satu tetap tidak berebut tube."""
+        lain tetap terlihat, jadi FDT yang dirancang satu per satu tetap tidak berebut tube.
+        luas=True (awal proses): usulan lama dari CLUSTER YANG SAMA juga dilupakan walau kode FDT-nya sudah diubah
+        (uji 30-11-2026: cluster diedit lalu dijalankan lagi -> 18 dari 18 FDT berganti tube/feeder)."""
         if self.data is None:
             return
         kode = {str(f.get("kode") or "").upper() for f in targets}
+        if luas:
+            for c in self.data.compiles:
+                if c.get("berkas") == "_TEMBUKU_BATCH":
+                    kode |= {str(f.get("kode") or "").upper() for f in c.get("fdt", ()) if _cluster_sama(f, targets)}
         for c in self.data.compiles:
             c.pop("_peta_traksi", None)
             for t in c.get("traksi", {}).values():
@@ -580,8 +685,9 @@ class Sesi(object):
         if not n.get("feeder"):
             return
         pin = {"feeder": int(n["feeder"]), "pop_folder": n.get("pop_folder") or "", "kode": f.get("kode")}
-        for g in kel[kel.index(f) + 1:]:
-            g.setdefault("_proyek_feeder", pin)
+        for g in kel:       # urutan rancang bisa berbeda dari urutan berkas (_urut_proyek): sematkan ke semua FDT lain
+            if g is not f:
+                g.setdefault("_proyek_feeder", pin)
 
     def _pakai_hasil_lama(self, targets):
         """KMZ desain Tembuku dari proses sebelumnya di folder hasil = tube dan kabel yang sudah diusulkan. Dibaca seperti
@@ -612,6 +718,19 @@ class Sesi(object):
                                    % str(e)[:100], nm, "")
                 continue
             if not c.get("traksi") or any(str(f.get("kode") or "").upper() in kode_target for f in c.get("fdt", [])):
+                continue
+            # desain lama dari CLUSTER YANG SAMA (ID cluster, letak FDT) diganti, tidak dihitung, walau kode FDT-nya
+            # sudah diubah - tanpa ini cluster yang diedit lalu dijalankan lagi pindah tube/feeder (30-11-2026)
+            m = sumber.RX_CLUSTER.search(nm)
+            clus_lama = {str((t.get("info") or {}).get("cluster") or "").strip() for t in c["traksi"].values()}
+            clus_lama |= {m.group(1)} if m else set()
+            clus_lama.discard("")
+            if any(_cluster_sama(f, targets, cl) for f in c.get("fdt", []) for cl in (clus_lama or {None})) or \
+                    clus_lama & {str(f.get("cluster") or "").strip() for f in targets}:
+                continue
+            # 1.6.10: desain lama dari WILAYAH LAIN (semua FDT-nya lebih dari JARAK_WILAYAH_M dari FDT yang dirancang)
+            # tidak dihitung, jadi satu folder hasil boleh dipakai untuk banyak wilayah tanpa saling memengaruhi
+            if not _wilayah_dekat(c.get("fdt", []), targets):
                 continue
             c["berkas"] = "_TEMBUKU_LAMA " + nm
             for t in c["traksi"].values():
@@ -748,6 +867,20 @@ class Sesi(object):
             try:
                 out["distribusi"].append(tulis_kmz.tulis_distribusi(grp, asal, os.path.join(folder_keluar, nm),
                                                                     self.prm, ikon_lokal=self.ikon_lokal))
+                # 1.6.8: file HASIL diperiksa ulang - semua objek distribusi masukan harus ada (Bitung 30-11-2026:
+                # 485 objek distribusi tidak ikut karena berkasnya memakai tag <kml:...>)
+                hilang = tulis_kmz.periksa_distribusi(out["distribusi"][-1], asal)
+                if hilang:
+                    self.temuan.tambah(V.PERINGATAN, "Hasil", T(
+                        "file HASIL kehilangan %d objek distribusi dari berkas masukan; jangan diserahkan sebelum dicek",
+                        "the HASIL file is missing %d distribution objects of the input file; do not hand it over "
+                        "before checking") % hilang, nm, T("laporkan ke pembuat Tembuku", "report this to the Tembuku author"))
+                else:
+                    self.temuan.tambah(V.INFO, "Hasil", T("file HASIL diperiksa ulang: semua objek distribusi masukan "
+                                                          "ada dan tidak berubah, folder Feeder berisi desain Tembuku",
+                                                          "the HASIL file was re-checked: every distribution object of "
+                                                          "the input is there unchanged, and the Feeder folder holds the "
+                                                          "Tembuku design"), nm)
             except (OSError, ValueError, KeyError, UnicodeDecodeError) as e:
                 self.temuan.tambah(V.PERINGATAN, "Hasil", T("KMZ distribusi berisi feeder tidak bisa ditulis (%s)",
                                                            "the distribution KMZ with the feeder could not be written (%s)")
